@@ -1,0 +1,47 @@
+# Python / Jupyter / Virtual envs
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.env
+*.key
+*.pem
+
+# Scratch pickles and unrelated local folders
+*.pkl
+*.png
+anaconda3/
+OneDrive/
+Pictures/
+Music/
+Videos/
+Downloads/
+Documents/
+Desktop/
+AppData/
+"WPS Cloud/"
+WPSDrive/
+"Saved Games/"
+Searches/
+Links/
+
+# Windows user profile 
+*.log
+NTUSER*
+ntuser*
+.android/
+.streamlit/
+.anaconda/
+.conda/
+.ipython/
+.jupyter/
+.matplotlib/
+.vscode*/
+.spyder-py3/
+.cache/
+.continuum/
+.copilot/
+.git-for-windows-updater/
+"Saved Games/"
+"WPS Cloud Files/"
+Contacts/
+Favorites/
