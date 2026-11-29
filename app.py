@@ -214,13 +214,17 @@ st.caption(
 )
 try:
     model = load_model(profile["model_path"])
-    if "df" not in locals() or df is None or df.empty:
+    if df_active is None or df_active.empty:
         data_file = (
             profile.get("scored_path")
             or profile.get("data_path")
             or "data/ngx_t2_features.csv"
         )
         df = load_t2_data(data_file)
+    else:
+        df = parse_t2_dataframe(df_active.copy())
+    
+    
 except Exception as exc:
     st.error(f"Missing artifact or scoring error: {exc}. Export your trained `rf_model` and t-2 CSV first.")
     st.stop()
