@@ -59,7 +59,7 @@ def validate_and_prepare_t2_csv(uploaded_file) -> tuple[pd.DataFrame, str | None
 
     # 3. Check for NaNs or infinities in predictors
     bad_mask = df[REQUIRED_T2_FEATURES].isna() | np.isinf(df[REQUIRED_T2_FEATURES].to_numpy())
-    if bad_mask.to_numpy().any()
+    if bad_mask.to_numpy().any():
         bad_rows = df.index[bad_mask.any(axis=1)].tolist()[:10]
         bad_cols = [c for c in REQUIRED_T2_FEATURES if df[c].isna().any() or np.isinf(df[c]).any()]
         st.error(
