@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.streamlit/secrets.toml
+.env
+logs/*.csv
+df_filtered.csv
+df_filtered_clean.csv
