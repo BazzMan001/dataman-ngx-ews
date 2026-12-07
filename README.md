@@ -1,0 +1,5 @@
+NGX Macro-Financial Early Warning System (EWS) — Live Quantitative Risk Dashboard**
+> * **Problem:** Emerging equity markets like the Nigerian Exchange (NGX) experience abrupt volatility regime shifts, while macroeconomic releases arrive with reporting lags that invalidate naive contemporaneous models.
+> * **Solution:** Engineered a two-month lead (t-2 to t) Balanced Random Forest Early Warning System across nine macro-financial predictors (including Garman-Klass and standardized volatility indices, FX volatility/trends, M2 money supply growth, and oil price fluctuations) and deployed it as an interactive Streamlit cloud application.
+> * **Impact:** Enables portfolio managers and risk analysts to monitor continuous regime probabilities, calibrate false-alarm vs. missed-crisis thresholds (tau*), and score new monthly macro-financial snapshots on demand.
+> * **Live Demo:** [https://dataman-ngx-ews.streamlit.app](https://dataman-ngx-ews.streamlit.app) | **Source Code:** [https://github.com/BazzMan001/dataman-ngx-ews](https://github.com/BazzMan001/dataman-ngx-ews)
