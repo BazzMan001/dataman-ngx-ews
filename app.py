@@ -1,3 +1,4 @@
+from ews_engine import log_shadow_prediction
 import json
 from pathlib import Path
 import joblib
@@ -5,6 +6,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import hmac
 
 st.set_page_config(
     page_title="NGX Early Warning System (EWS)",
@@ -351,21 +353,88 @@ def render_governance_panel(
             "Flags |z| >= 2.5 or values outside historical baseline [min, max] where tree leaf "
             "extrapolation requires extra caution. Scheduled model re-evaluation remains an offline process."
         )
+       
+
+    configured_pin = (
+        str(st.secrets.get("SHADOW_LOG_PIN", "")).strip()
+        if hasattr(st, "secrets")
+        else ""
+    )
+
+    actor_input = st.text_input(
+        "Logged By (Actor ID)",
+        value=st.session_state.get("shadow_actor", "analyst_session"),
+        key="shadow_actor_input",
+        help="Recorded in public.ews_shadow_logs.actor for audit attribution.",
+    ).strip() or "anonymous"
+    st.session_state["shadow_actor"] = actor_input
+
+    entered_pin = ""
+    if configured_pin:
+        entered_pin = st.text_input(
+            "Shadow Log PIN",
+            type="password",
+            key="shadow_log_pin_input",
+            help="Required to authorize writes to public.ews_shadow_logs.",
+        ).strip()
 
     if st.button("Log Shadow Snapshot", key="log_ews_shadow_btn"):
-        saved_path = append_shadow_log(
-            {
-                "logged_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "data_source": source_label,
-                "latest_period": latest_period,
-                "tau_star": round(float(tau), 4),
-                "svi_shock_sd": round(float(svi_shock), 4),
-                "latest_prob": round(float(latest_prob), 6),
-                "alert_tier": tier,
-                "drift_flags": flagged_count,
-            }
-        )
-        st.success(f"Shadow entry appended to `{saved_path}`.")
+        if configured_pin and not hmac.compare_digest(entered_pin, configured_pin):
+            st.error("Invalid Shadow Log PIN. Snapshot was not logged.")
+        else:
+            flagged_list = ""
+            if (
+                "drift_df" in locals()
+                and isinstance(drift_df, pd.DataFrame)
+                and not drift_df.empty
+                and "Status" in drift_df.columns
+            ):
+                flagged_rows = drift_df[drift_df["Status"] == "Drift / Extrapolation"]
+                if not flagged_rows.empty:
+                    label_col = next(
+                        (
+                            c
+                            for c in ("Feature", "Predictor", "Variable", "column")
+                            if c in flagged_rows.columns
+                        ),
+                        None,
+                    )
+                    if label_col:
+                        flagged_list = ", ".join(
+                            flagged_rows[label_col].astype(str).tolist()
+                        )
+
+            backend_used = log_shadow_prediction(
+                record={
+                    "actor": st.session_state["shadow_actor"],
+                    "target_month": str(latest_period),
+                    "predicted_prob": round(float(latest_prob), 6),
+                    "cutoff": round(float(tau), 4),
+                    "alert_status": str(tier),
+                    "drift_flag_count": int(flagged_count),
+                    "flagged_features": flagged_list,
+                    "source_mode": str(source_label),
+                    "payload": {
+                        "logged_at_utc": datetime.now(timezone.utc).isoformat(
+                            timespec="seconds"
+                        ),
+                        "svi_shock_sd": round(float(svi_shock), 4),
+                    },
+                },
+                supabase_url=(
+                    st.secrets.get("SUPABASE_URL") if hasattr(st, "secrets") else None
+                ),
+                supabase_key=(
+                    st.secrets.get("SUPABASE_KEY") if hasattr(st, "secrets") else None
+                ),
+            )
+            if backend_used == "supabase":
+                st.success("Shadow entry logged to Supabase (`public.ews_shadow_logs`).")
+            else:
+                st.warning("Logged to local CSV fallback (`logs/ews_shadow_log.csv`).")
+        
+  
+        
 
 
 def validate_and_prepare_t2_csv(source) -> tuple[pd.DataFrame, str | None]:

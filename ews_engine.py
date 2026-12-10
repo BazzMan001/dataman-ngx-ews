@@ -129,3 +129,145 @@ class EWSEnginePipeline:
         except Exception as e:
             logger.error(f"Error during production model inference and evaluation: {e}")
             raise
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+import joblib
+import numpy as np
+import pandas as pd
+
+FEATURES_T2 = [
+    "Lagged_Stand_Vola_Index",
+    "Lagged_Log_Volume",
+    "Lagged_NSE_ASI_Return",
+    "Lagged_Oil_Vola",
+    "Lagged_Oil_Fluct",
+    "Lagged_FX_Vola",
+    "Lagged_FX_Trend",
+    "Lagged_M2_Growth",
+    "Lagged_Inflation",
+]
+
+
+def atomic_write_csv(df: pd.DataFrame, target_path: Path) -> None:
+    """Write CSV via a temp file and atomic replace so Streamlit never reads a half-written file."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(".csv.tmp")
+    df.to_csv(tmp_path, index=False)
+    tmp_path.replace(target_path)
+def run_scoring_pipeline(
+    t2_feature_df: pd.DataFrame,
+    model_path: str = "models/ngx_rf_model.joblib",
+    scored_out_path: str = "data/ngx_t2_scored.csv",
+    status_out_path: str = "data/ews_run_status.json",
+    tau: float = 0.35,
+) -> pd.DataFrame:
+    """Score pre-aligned t-2 features using rf_model and publish scored outputs for the dashboard."""
+    df = t2_feature_df.copy()
+    df["Target_Month"] = pd.to_datetime(df["Target_Month"])
+    df = df.sort_values("Target_Month").reset_index(drop=True)
+
+    missing_cols = [c for c in ["Target_Month", *FEATURES_T2] if c not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Missing required columns in t-2 dataset: {missing_cols}")
+
+    if df[FEATURES_T2].isna().any().any():
+        raise ValueError("NaN values detected in t-2 predictors; resolve upstream lag/fill before scoring.")
+
+    model = joblib.load(model_path)
+    probs = model.predict_proba(df[FEATURES_T2])[:, 1]
+
+    df["Crisis_Prob"] = probs
+    df["Alert_Triggered"] = (df["Crisis_Prob"] >= tau).astype(int)
+
+    out_csv = Path(scored_out_path)
+    atomic_write_csv(df, out_csv)
+    latest = df.iloc[-1]
+    status_payload = {
+        "last_run_utc": datetime.now(timezone.utc).isoformat(),
+        "model_artifact": model_path,
+        "scored_file": str(out_csv),
+        "n_rows": int(len(df)),
+        "latest_target_month": latest["Target_Month"].strftime("%Y-%m"),
+        "latest_crisis_prob": round(float(latest["Crisis_Prob"]), 4),
+        "tau_cutoff": float(tau),
+        "latest_alert_triggered": int(latest["Alert_Triggered"]),
+        "total_historical_alerts": int(df["Alert_Triggered"].sum()),
+    }
+
+    status_path = Path(status_out_path)
+    status_path.parent.mkdir(parents=True, exist_ok=True)
+    status_path.write_text(json.dumps(status_payload, indent=2), encoding="utf-8")
+
+    return df
+
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import pandas as pd
+import requests
+
+
+
+        
+            
+        
+def log_shadow_prediction(
+    record: dict,
+    supabase_url: str | None = None,
+    supabase_key: str | None = None,
+    local_csv_path: str = "logs/ews_shadow_log.csv",
+) -> str:
+    """Persist shadow log entry to Supabase, falling back to local CSV."""
+    row = {
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "actor": str(record.get("actor", "anonymous")),
+        "target_month": str(record.get("target_month", "")),
+        "predicted_prob": (
+            float(record["predicted_prob"])
+            if record.get("predicted_prob") is not None
+            else None
+        ),
+        "cutoff": (
+            float(record["cutoff"])
+            if record.get("cutoff") is not None
+            else None
+        ),
+        "alert_status": str(record.get("alert_status", "")),
+        "drift_flag_count": int(record.get("drift_flag_count", 0)),
+        "flagged_features": str(record.get("flagged_features", "")),
+        "source_mode": str(record.get("source_mode", "baseline")),
+        "payload": record.get("payload", {}),
+    }
+
+    if supabase_url and supabase_key:
+        url = f"{supabase_url.rstrip('/')}/rest/v1/ews_shadow_logs"
+        headers = {
+            "apikey": supabase_key,
+            "Content-Type": "application/json",
+            "Prefer": "return=minimal",
+        }
+        if not str(supabase_key).startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {supabase_key}"
+        try:
+            response = requests.post(
+                url, headers=headers, data=json.dumps(row), timeout=10
+            )
+            if response.status_code in (200, 201, 204):
+                return "supabase"
+            logging.warning(
+                "Supabase insert failed (%s): %s",
+                response.status_code,
+                response.text,
+            )
+        except requests.RequestException as exc:
+            logging.warning("Supabase request exception: %s", exc)
+
+    csv_path = Path(local_csv_path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    flat_row = {**row, "payload": json.dumps(row["payload"])}
+    pd.DataFrame([flat_row]).to_csv(
+        csv_path, mode="a", header=not csv_path.exists(), index=False
+    )
+    return "local_csv"
