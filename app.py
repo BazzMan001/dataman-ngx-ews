@@ -1,4 +1,4 @@
-from ews_engine import log_shadow_prediction
+from ews_engine import log_shadow_prediction,fetch_shadow_logs
 import json
 from pathlib import Path
 import joblib
@@ -343,17 +343,6 @@ def render_governance_panel(
         drift_df = pd.DataFrame()
         flagged_count = 0
 
-    with st.expander(drift_title, expanded=flagged_count > 0):
-        if not drift_df.empty:
-            st.dataframe(drift_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("Feature drift report unavailable for the current view.")
-        st.caption(
-            f"Anchored to the most recent row ({latest_period}) rather than the scrubbed forecast month. "
-            "Flags |z| >= 2.5 or values outside historical baseline [min, max] where tree leaf "
-            "extrapolation requires extra caution. Scheduled model re-evaluation remains an offline process."
-        )
-       
 
     configured_pin = (
         str(st.secrets.get("SHADOW_LOG_PIN", "")).strip()
@@ -365,62 +354,94 @@ def render_governance_panel(
         "Logged By (Actor ID)",
         value=st.session_state.get("shadow_actor", "analyst_session"),
         key="shadow_actor_input",
-        help="Recorded in public.ews_shadow_logs.actor for audit attribution.",
+        help="Recorded in audit exports and public.ews_shadow_logs.actor.",
     ).strip() or "anonymous"
     st.session_state["shadow_actor"] = actor_input
+
+    flagged_list = ""
+    if (
+        "drift_df" in locals()
+        and isinstance(drift_df, pd.DataFrame)
+        and not drift_df.empty
+        and "Status" in drift_df.columns
+    ):
+        flagged_rows = drift_df[drift_df["Status"] == "Drift / Extrapolation"]
+        if not flagged_rows.empty:
+            label_col = next(
+                (
+                    c
+                    for c in ("Feature", "Predictor", "Variable", "column")
+                    if c in flagged_rows.columns
+                ),
+                None,
+            )
+            if label_col:
+                flagged_list = ", ".join(flagged_rows[label_col].astype(str).tolist())
+
+    generated_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    snapshot_record = {
+        "actor": st.session_state["shadow_actor"],
+        "target_month": str(latest_period),
+        "predicted_prob": round(float(latest_prob), 6),
+        "cutoff": round(float(tau), 4),
+        "alert_status": str(tier),
+        "drift_flag_count": int(flagged_count),
+        "flagged_features": flagged_list,
+        "source_mode": str(source_label),
+        "svi_shock_sd": round(float(svi_shock), 4),
+        "generated_at_utc": generated_utc,
+    }
+
+    snapshot_csv_bytes = pd.DataFrame([snapshot_record]).to_csv(index=False).encode("utf-8")
+    safe_period_slug = str(latest_period).split()[0].replace("/", "-")
 
     entered_pin = ""
     if configured_pin:
         entered_pin = st.text_input(
-            "Shadow Log PIN",
+            "Shadow Log PIN (Official Database Write)",
             type="password",
             key="shadow_log_pin_input",
-            help="Required to authorize writes to public.ews_shadow_logs.",
+            help="Required to commit official entries to Supabase. Client CSV export below requires no PIN.",
         ).strip()
 
-    if st.button("Log Shadow Snapshot", key="log_ews_shadow_btn"):
+    col_db, col_export = st.columns(2)
+    with col_db:
+        log_clicked = st.button(
+            "Log Shadow Snapshot",
+            key="log_ews_shadow_btn",
+            use_container_width=True,
+        )
+    with col_export:
+        st.download_button(
+            label="Download Snapshot CSV",
+            data=snapshot_csv_bytes,
+            file_name=f"ngx_ews_snapshot_{safe_period_slug}.csv",
+            mime="text/csv",
+            key="download_ews_snapshot_btn",
+            use_container_width=True,
+            help="Download a local, timestamped audit record of this run without writing to Supabase.",
+        )
+
+    if log_clicked:
         if configured_pin and not hmac.compare_digest(entered_pin, configured_pin):
             st.error("Invalid Shadow Log PIN. Snapshot was not logged.")
         else:
-            flagged_list = ""
-            if (
-                "drift_df" in locals()
-                and isinstance(drift_df, pd.DataFrame)
-                and not drift_df.empty
-                and "Status" in drift_df.columns
-            ):
-                flagged_rows = drift_df[drift_df["Status"] == "Drift / Extrapolation"]
-                if not flagged_rows.empty:
-                    label_col = next(
-                        (
-                            c
-                            for c in ("Feature", "Predictor", "Variable", "column")
-                            if c in flagged_rows.columns
-                        ),
-                        None,
-                    )
-                    if label_col:
-                        flagged_list = ", ".join(
-                            flagged_rows[label_col].astype(str).tolist()
-                        )
-
-            backend_used = log_shadow_prediction(
-                record={
-                    "actor": st.session_state["shadow_actor"],
-                    "target_month": str(latest_period),
-                    "predicted_prob": round(float(latest_prob), 6),
-                    "cutoff": round(float(tau), 4),
-                    "alert_status": str(tier),
-                    "drift_flag_count": int(flagged_count),
-                    "flagged_features": flagged_list,
-                    "source_mode": str(source_label),
-                    "payload": {
-                        "logged_at_utc": datetime.now(timezone.utc).isoformat(
-                            timespec="seconds"
-                        ),
-                        "svi_shock_sd": round(float(svi_shock), 4),
-                    },
+            db_record = {
+                "actor": snapshot_record["actor"],
+                "target_month": snapshot_record["target_month"],
+                "predicted_prob": snapshot_record["predicted_prob"],
+                "cutoff": snapshot_record["cutoff"],
+                "alert_status": snapshot_record["alert_status"],
+                "drift_flag_count": snapshot_record["drift_flag_count"],
+                "flagged_features": snapshot_record["flagged_features"],
+                "source_mode": snapshot_record["source_mode"],
+                "payload": {
+                    "logged_at_utc": generated_utc,
+                    "svi_shock_sd": snapshot_record["svi_shock_sd"],
                 },
+            }
+            backend_used = log_shadow_prediction(
+                record=db_record,
                 supabase_url=(
                     st.secrets.get("SUPABASE_URL") if hasattr(st, "secrets") else None
                 ),
@@ -432,6 +453,25 @@ def render_governance_panel(
                 st.success("Shadow entry logged to Supabase (`public.ews_shadow_logs`).")
             else:
                 st.warning("Logged to local CSV fallback (`logs/ews_shadow_log.csv`).")
+
+    with st.expander("Shadow Log Audit History (Read-Only)", expanded=False):
+        st.button("Refresh Audit Log", key="refresh_shadow_audit_btn")
+        audit_df, audit_source = fetch_shadow_logs(
+            supabase_url=(
+                st.secrets.get("SUPABASE_URL") if hasattr(st, "secrets") else None
+            ),
+            supabase_key=(
+                st.secrets.get("SUPABASE_KEY") if hasattr(st, "secrets") else None
+            ),
+            limit=25,
+        )
+        if audit_df.empty:
+            st.info("No shadow log entries found yet.")
+        else:
+            st.dataframe(audit_df, use_container_width=True, hide_index=True)
+            st.caption(
+                f"Showing latest {len(audit_df)} records from `{audit_source}` (read-only)."
+            )
         
   
         

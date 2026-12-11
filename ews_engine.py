@@ -271,3 +271,55 @@ def log_shadow_prediction(
         csv_path, mode="a", header=not csv_path.exists(), index=False
     )
     return "local_csv"
+def fetch_shadow_logs(
+    supabase_url: str | None = None,
+    supabase_key: str | None = None,
+    local_csv_path: str = "logs/ews_shadow_log.csv",
+    limit: int = 25,
+) -> tuple[pd.DataFrame, str]:
+    """Fetch recent shadow-log records from Supabase, falling back to local CSV."""
+    cols = [
+        "id",
+        "created_at",
+        "actor",
+        "target_month",
+        "predicted_prob",
+        "cutoff",
+        "alert_status",
+        "drift_flag_count",
+        "flagged_features",
+        "source_mode",
+    ]
+    if supabase_url and supabase_key:
+        url = f"{supabase_url.rstrip('/')}/rest/v1/ews_shadow_logs"
+        headers = {
+            "apikey": supabase_key,
+            "Accept": "application/json",
+        }
+        if not str(supabase_key).startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {supabase_key}"
+        params = {
+            "select": ",".join(cols),
+            "order": "created_at.desc",
+            "limit": str(int(limit)),
+        }
+        try:
+            response = requests.get(url, headers=headers, params=params, timeout=10)
+            if response.status_code == 200:
+                rows = response.json()
+                return pd.DataFrame(rows, columns=cols), "supabase"
+            logging.warning(
+                "Supabase fetch failed (%s): %s",
+                response.status_code,
+                response.text,
+            )
+        except requests.RequestException as exc:
+            logging.warning("Supabase fetch exception: %s", exc)
+
+    csv_path = Path(local_csv_path)
+    if csv_path.exists():
+        df_local = pd.read_csv(csv_path)
+        available = [c for c in cols if c in df_local.columns]
+        return df_local[available].tail(limit).iloc[::-1], "local_csv"
+
+    return pd.DataFrame(columns=cols), "none"
