@@ -1,5 +1,6 @@
 from ews_engine import log_shadow_prediction,fetch_shadow_logs
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import joblib
 import numpy as np
@@ -244,7 +245,7 @@ def render_governance_panel(
     svi_shock: float = 0.0,
     source_label: str = "baseline_2008_2024",
     date_col: str | None = None,
-) -> None:
+ ) -> None:
     """
     Renders multi-tier posture, feature drift diagnostics, and optional shadow-log recording.
     """
@@ -472,6 +473,22 @@ def render_governance_panel(
             st.caption(
                 f"Showing latest {len(audit_df)} records from `{audit_source}` (read-only)."
             )
+        if not audit_df.empty:
+            # Around line 478 (inside render_governance_panel)
+            raw_model = st.session_state.get("selected_model", "ngx")
+            model_slug = str(raw_model).split()[0].lower() if raw_model else "ngx"
+            raw_month = st.session_state.get("target_month", "all")
+            target_month_slug = str(raw_month).strip() if raw_month else "all"
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            custom_filename = f"ngx_ews_audit_{model_slug}_{target_month_slug}_{stamp}.csv"
+        
+        st.download_button(
+            label="Download Audit Log CSV",
+            data=audit_df.to_csv(index=False).encode("utf-8"),
+            file_name=custom_filename,
+            mime="text/csv",
+            key="download_audit_log_csv",
+        )
         
   
         
