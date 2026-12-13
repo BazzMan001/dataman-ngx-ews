@@ -477,6 +477,14 @@ def render_governance_panel(
     else:
         drift_df = pd.DataFrame()
         flagged_count = 0
+    if _drift_ready and drift_df is not None and not drift_df.empty:
+      with st.expander(drift_title, expanded=False):
+        st.dataframe(drift_df, use_container_width=True, hide_index=True)
+        st.caption(
+            "Statuses: `Within Baseline` (|z| < 1.5 and within [min, max]),"
+            " `Moderate Shift` (1.5 <= |z| < 2.5 within range), `Drift /"
+            " Extrapolation` (|z| >= 2.5 or outside historical [min, max])."
+        )   
 
 
     configured_pin = (
@@ -599,34 +607,36 @@ def render_governance_panel(
                     
             else:
                 st.warning("Logged to local CSV fallback (`logs/ews_shadow_log.csv`).")
-
     with st.expander("Shadow Log Audit History (Read-Only)", expanded=False):
-        st.button("Refresh Audit Log", key="refresh_shadow_audit_btn")
-        audit_df, audit_source = fetch_shadow_logs(
-            supabase_url=(
-                st.secrets.get("SUPABASE_URL") if hasattr(st, "secrets") else None
-            ),
-            supabase_key=(
-                st.secrets.get("SUPABASE_KEY") if hasattr(st, "secrets") else None
-            ),
-            limit=25,
+      st.button("Refresh Audit Log", key="refresh_shadow_audit_btn")
+      audit_df, audit_source = fetch_shadow_logs(
+          supabase_url=(
+              st.secrets.get("SUPABASE_URL") if hasattr(st, "secrets") else None
+          ),
+          supabase_key=(
+              st.secrets.get("SUPABASE_KEY") if hasattr(st, "secrets") else None
+          ),
+          limit=25,
+      )
+      if audit_df.empty:
+        st.info("No shadow log entries found yet.")
+      else:
+        st.dataframe(audit_df, use_container_width=True, hide_index=True)
+        st.caption(
+            f"Showing latest {len(audit_df)} records from `{audit_source}`"
+            " (read-only)."
         )
-        if audit_df.empty:
-            st.info("No shadow log entries found yet.")
-        else:
-            st.dataframe(audit_df, use_container_width=True, hide_index=True)
-            st.caption(
-                f"Showing latest {len(audit_df)} records from `{audit_source}` (read-only)."
-            )
-        if not audit_df.empty:
-            # Around line 478 (inside render_governance_panel)
-            raw_model = st.session_state.get("selected_model", "ngx")
-            model_slug = str(raw_model).split()[0].lower() if raw_model else "ngx"
-            raw_month = st.session_state.get("target_month", "all")
-            target_month_slug = str(raw_month).strip() if raw_month else "all"
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            custom_filename = f"ngx_ews_audit_{model_slug}_{target_month_slug}_{stamp}.csv"
-        
+      if not audit_df.empty:
+        raw_model = st.session_state.get("selected_model", "ngx")
+        model_slug = (
+            str(raw_model).split()[0].lower() if raw_model else "ngx"
+        )
+        raw_month = st.session_state.get("target_month", "all")
+        target_month_slug = str(raw_month).strip() if raw_month else "all"
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        custom_filename = (
+            f"ngx_ews_audit_{model_slug}_{target_month_slug}_{stamp}.csv"
+        )
         st.download_button(
             label="Download Audit Log CSV",
             data=audit_df.to_csv(index=False).encode("utf-8"),
@@ -634,6 +644,8 @@ def render_governance_panel(
             mime="text/csv",
             key="download_audit_log_csv",
         )
+    
+          
         
   
         
