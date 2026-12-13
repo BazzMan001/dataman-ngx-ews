@@ -8,6 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 import hmac
+import hashlib
 
 st.set_page_config(
     page_title="NGX Early Warning System (EWS)",
@@ -15,6 +16,77 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+
+
+
+def _hash_password(password: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
+
+
+def verify_user_login(username: str, password: str) -> dict | None:
+    users_cfg = st.secrets.get("auth_users", {})
+    key = (username or "").strip().lower()
+    user_entry = users_cfg.get(key)
+    if not user_entry:
+        return None
+
+    salt = str(user_entry.get("salt", ""))
+    expected_hash = str(user_entry.get("password_hash", ""))
+    if not salt or not expected_hash:
+        return None
+
+    actual_hash = _hash_password(password or "", salt)
+    if hmac.compare_digest(actual_hash, expected_hash):
+        return {
+            "username": key,
+            "name": str(user_entry.get("name", key)),
+            "actor_id": str(user_entry.get("actor_id", key)),
+            "role": str(user_entry.get("role", "analyst")),
+        }
+    return None
+
+
+def get_current_actor() -> str:
+    user = st.session_state.get("auth_user")
+    if isinstance(user, dict) and user.get("actor_id"):
+        return str(user["actor_id"])
+    return "anonymous_viewer"
+
+
+def render_top_auth_bar() -> None:
+    st.session_state.setdefault("auth_user", None)
+    user = st.session_state["auth_user"]
+
+    with st.container(border=True):
+        if user:
+            col1, col2, col3 = st.columns([3, 2, 1])
+            with col1:
+                st.markdown(f"**Signed in:** {user['name']} (`{user['actor_id']}`)")
+            with col2:
+                st.caption(f"Role: `{user['role']}`")
+            with col3:
+                if st.button("Sign out", key="btn_sign_out"):
+                    st.session_state["auth_user"] = None
+                    st.rerun()
+        else:
+            st.caption("Operator Authentication — Sign in to attribute shadow log writes to your account.")
+            with st.form("operator_login_form", clear_on_submit=False):
+                c1, c2, c3 = st.columns([2, 2, 1])
+                with c1:
+                    u_input = st.text_input("Username", placeholder="e.g. isiaka")
+                with c2:
+                    p_input = st.text_input("Password", type="password", placeholder="Enter password")
+                with c3:
+                    st.write("")
+                    submitted = st.form_submit_button("Sign in")
+
+                if submitted:
+                    authed = verify_user_login(u_input, p_input)
+                    if authed:
+                        st.session_state["auth_user"] = authed
+                        st.rerun()
+                    else:
+                        st.error("Invalid username or password.")
 
 REQUIRED_T2_FEATURES = [
     "Lagged_NSE_ASI_Return",
@@ -424,11 +496,17 @@ def render_governance_panel(
         )
 
     if log_clicked:
-        if configured_pin and not hmac.compare_digest(entered_pin, configured_pin):
+        auth_user = st.session_state.get("auth_user")
+        if not auth_user:
+            st.error("Please sign in at the top of the page before logging a shadow snapshot.")
+        elif auth_user.get("role") not in {"lead_analyst", "analyst"}:
+            st.error("Your account role does not have permission to write shadow logs.")
+        elif configured_pin and not hmac.compare_digest(entered_pin, configured_pin):
             st.error("Invalid Shadow Log PIN. Snapshot was not logged.")
         else:
+            current_actor = get_current_actor()
             db_record = {
-                "actor": snapshot_record["actor"],
+                "actor": current_actor,
                 "target_month": snapshot_record["target_month"],
                 "predicted_prob": snapshot_record["predicted_prob"],
                 "cutoff": snapshot_record["cutoff"],
@@ -439,6 +517,8 @@ def render_governance_panel(
                 "payload": {
                     "logged_at_utc": generated_utc,
                     "svi_shock_sd": snapshot_record["svi_shock_sd"],
+                    "authenticated_name": auth_user.get("name"),
+                    "authenticated_role": auth_user.get("role"),
                 },
             }
             backend_used = log_shadow_prediction(
@@ -451,7 +531,8 @@ def render_governance_panel(
                 ),
             )
             if backend_used == "supabase":
-                st.success("Shadow entry logged to Supabase (`public.ews_shadow_logs`).")
+                st.success(f"Shadow entry logged to Supabase by `{current_actor}`.")
+                    
             else:
                 st.warning("Logged to local CSV fallback (`logs/ews_shadow_log.csv`).")
 
@@ -730,6 +811,8 @@ st.caption(
     "Quantitative Risk-Monitoring & Decision-Support Aid | "
     "Two-Month Lead Specification (t−2 → t)"
 )
+# Right after your main app title/header (before or after sidebar setup, in the main body):
+render_top_auth_bar()
 try:
     model = load_model(profile["model_path"])
     if df_active is None or df_active.empty:
