@@ -45,48 +45,110 @@ def verify_user_login(username: str, password: str) -> dict | None:
         }
     return None
 
+def _oidc_configured() -> bool:
+    if not hasattr(st, "secrets"):
+        return False
+    auth_cfg = st.secrets.get("auth", {})
+    return bool(
+        auth_cfg.get("client_id")
+        and auth_cfg.get("client_secret")
+        and auth_cfg.get("redirect_uri")
+        and auth_cfg.get("cookie_secret")
+        and auth_cfg.get("server_metadata_url")
+    )
+
+
+def _sync_oidc_user() -> dict | None:
+    if not _oidc_configured():
+        return None
+    user_obj = getattr(st, "user", None)
+    if user_obj is not None and getattr(user_obj, "is_logged_in", False):
+        email = str(getattr(user_obj, "email", "") or "").strip().lower()
+        name = str(getattr(user_obj, "name", "") or email or "OIDC Operator").strip()
+        role_map = st.secrets.get("oidc_roles", {}) if hasattr(st, "secrets") else {}
+        role = str(role_map.get(email, "auditor_viewer")).strip()
+        oidc_profile = {
+            "username": email,
+            "name": name,
+            "actor_id": email or name,
+            "role": role,
+            "auth_provider": "oidc",
+        }
+        st.session_state["auth_user"] = oidc_profile
+        return oidc_profile
+    return None
+
 
 def get_current_actor() -> str:
-    user = st.session_state.get("auth_user")
-    if isinstance(user, dict) and user.get("actor_id"):
-        return str(user["actor_id"])
+    _sync_oidc_user()
+    auth_user = st.session_state.get("auth_user")
+    if isinstance(auth_user, dict):
+        actor = str(auth_user.get("actor_id") or auth_user.get("username") or "").strip()
+        if actor:
+            return actor
     return "anonymous_viewer"
 
 
+
 def render_top_auth_bar() -> None:
-    st.session_state.setdefault("auth_user", None)
-    user = st.session_state["auth_user"]
+    _sync_oidc_user()
+    auth_user = st.session_state.get("auth_user")
+    oidc_enabled = _oidc_configured()
 
     with st.container(border=True):
-        if user:
-            col1, col2, col3 = st.columns([3, 2, 1])
-            with col1:
-                st.markdown(f"**Signed in:** {user['name']} (`{user['actor_id']}`)")
-            with col2:
-                st.caption(f"Role: `{user['role']}`")
-            with col3:
-                if st.button("Sign out", key="btn_sign_out"):
-                    st.session_state["auth_user"] = None
-                    st.rerun()
-        else:
-            st.caption("Operator Authentication — Sign in to attribute shadow log writes to your account.")
-            with st.form("operator_login_form", clear_on_submit=False):
-                c1, c2, c3 = st.columns([2, 2, 1])
-                with c1:
-                    u_input = st.text_input("Username", placeholder="e.g. isiaka")
-                with c2:
-                    p_input = st.text_input("Password", type="password", placeholder="Enter password")
-                with c3:
-                    st.write("")
-                    submitted = st.form_submit_button("Sign in")
+        if isinstance(auth_user, dict):
+            provider = auth_user.get("auth_provider", "credentials")
+            col_info, col_role, col_out = st.columns([5, 2, 1.5])
+            with col_info:
+                st.markdown(
+                    f"**Signed in:** {auth_user.get('name', 'Operator')} "
+                    f"(`{auth_user.get('actor_id', 'unknown')}`)"
+                )
+            with col_role:
+                st.markdown(f"Role: `{auth_user.get('role', 'analyst')}` · `{provider}`")
+            with col_out:
+                if st.button("Sign out", key="top_auth_sign_out", use_container_width=True):
+                    st.session_state.pop("auth_user", None)
+                    if provider == "oidc" and hasattr(st, "logout"):
+                        st.logout()
+                    else:
+                        st.rerun()
+            return
+
+        st.caption(
+            "Operator Authentication — Sign in via Google SSO or operator credentials to attribute shadow log writes."
+        )
+        if oidc_enabled and hasattr(st, "login"):
+            if st.button("Sign in with Google", key="top_oidc_sign_in", type="primary"):
+                st.login()
+
+        with st.form("top_auth_login_form", clear_on_submit=True):
+            col_user, col_pass, col_btn = st.columns([3, 3, 1.5])
+            with col_user:
+                username_in = st.text_input(
+                    "Username",
+                    placeholder="e.g. isiaka",
+                    key="top_auth_username",
+                )
+            with col_pass:
+                password_in = st.text_input(
+                    "Password",
+                    type="password",
+                    placeholder="Enter password",
+                    key="top_auth_password",
+                )
+            with col_btn:
+                st.markdown("<div style='height: 1.75rem;'></div>", unsafe_allow_html=True)
+                submitted = st.form_submit_button("Sign in", use_container_width=True)
 
                 if submitted:
-                    authed = verify_user_login(u_input, p_input)
-                    if authed:
-                        st.session_state["auth_user"] = authed
+                    verified = verify_user_login(username_in, password_in)
+                    if verified:
+                        verified["auth_provider"] = "credentials"
+                        st.session_state["auth_user"] = verified
                         st.rerun()
-                    else:
-                        st.error("Invalid username or password.")
+                else:
+                    st.error("Invalid username or password.")              
 
 REQUIRED_T2_FEATURES = [
     "Lagged_NSE_ASI_Return",
