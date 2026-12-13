@@ -423,13 +423,15 @@ def render_governance_panel(
         else ""
     )
 
+    current_actor = get_current_actor()
+    st.session_state["shadow_actor"] = current_actor
     actor_input = st.text_input(
-        "Logged By (Actor ID)",
-        value=st.session_state.get("shadow_actor", "analyst_session"),
-        key="shadow_actor_input",
-        help="Recorded in audit exports and public.ews_shadow_logs.actor.",
-    ).strip() or "anonymous"
-    st.session_state["shadow_actor"] = actor_input
+            "Logged By (Actor ID)",
+            value=current_actor,
+            key=f"shadow_actor_input_{current_actor}",
+            disabled=True,
+            help="Recorded in audit exports and public.ews_shadow_logs.actor.",
+        ).strip() or current_actor
 
     flagged_list = ""
     if (
